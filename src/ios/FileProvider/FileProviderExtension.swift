@@ -13,10 +13,18 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
 
     /// Root directory for all FileProvider-visible files in the App Group container.
     static var providerRoot: URL {
-        let container = FileManager.default.containerURL(
+        let base: URL
+        if let container = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: "group.com.openminis.app"
-        )!
-        let url = container.appendingPathComponent("MinisFileProvider", isDirectory: true)
+        ) {
+            base = container
+        } else {
+            // No App Group container (sideloaded build): fall back to the
+            // extension's own Library directory so the extension stays alive
+            // (it will expose an empty folder) instead of crashing.
+            base = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+        }
+        let url = base.appendingPathComponent("MinisFileProvider", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }
