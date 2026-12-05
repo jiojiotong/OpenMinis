@@ -185,7 +185,13 @@ struct ProviderInstance: Identifiable, Codable, Hashable {
     var isOpenCodeChannel: Bool {
         switch providerType {
         case .openAI, .openAIResponses, .openRouter, .xAI, .kimiCode, .githubCopilot:
-            return OpenCodeChannel.looksLikeOpenCodeBaseURL(effectiveCustomBaseURL)
+            if OpenCodeChannel.looksLikeOpenCodeBaseURL(effectiveCustomBaseURL) { return true }
+            // [T-opencode-identity] An OpenCode custom User-Agent also opts
+            // the instance into the channel: relays that fingerprint the
+            // OpenCode client check its session/request headers, not just
+            // the UA string, so the channel must run to supply them.
+            if let ua = effectiveCustomUserAgent?.lowercased(), ua.hasPrefix("opencode/") { return true }
+            return false
         case .anthropic, .gemini, .antigravity, .unsupported:
             return false
         }
