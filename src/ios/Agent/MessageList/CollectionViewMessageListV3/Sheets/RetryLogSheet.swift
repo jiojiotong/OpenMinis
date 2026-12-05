@@ -112,6 +112,11 @@ struct RetryLogSheet: View {
                 Text(String(format: AppLocalized("Switched to: %@"), to))
                     .font(.caption).foregroundStyle(.secondary)
             }
+            if let ua = e.userAgent {
+                Text("UA: \(ua)")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
             if !e.reason.isEmpty {
                 Text(e.reason)
                     .font(.caption)
