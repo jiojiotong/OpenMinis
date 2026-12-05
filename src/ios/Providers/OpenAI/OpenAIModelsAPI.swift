@@ -30,7 +30,16 @@ enum OpenAIModelsAPI {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        if let ua = userAgent { request.setValue(ua, forHTTPHeaderField: "User-Agent") }
+        if let ua = userAgent {
+            request.setValue(ua, forHTTPHeaderField: "User-Agent")
+            // [T-codex-identity-headers] Keep the model-list fetch on the
+            // same Codex identity as chat requests — a relay that gates
+            // clients may gate /models too.
+            if ua.lowercased().contains("codex_cli_rs") {
+                request.setValue("codex_cli_rs", forHTTPHeaderField: "Originator")
+                request.setValue(OpenAIProvider.codexClientVersion, forHTTPHeaderField: "Version")
+            }
+        }
         logger.info("Fetching OpenAI models (API key auth, custom base: \(isCustomBase), appendV1: \(appendV1Suffix))")
         let models = try await performFetch(request, filterOpenAIOnly: !isCustomBase)
         OpenAIModelsCache.save(models, credential: apiKey)
