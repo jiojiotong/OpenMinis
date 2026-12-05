@@ -39,6 +39,14 @@ enum OpenAIModelsAPI {
                 request.setValue("codex_cli_rs", forHTTPHeaderField: "Originator")
                 request.setValue(OpenAIProvider.codexClientVersion, forHTTPHeaderField: "Version")
             }
+            // [T-opencode-identity] Same for an OpenCode identity: the
+            // client/project markers plus a format-valid one-off session
+            // id, matching what chat requests send via OpenCodeChannel.
+            if OpenCodeChannel.isOpenCodeUserAgent(ua) {
+                request.setValue("cli", forHTTPHeaderField: "x-opencode-client")
+                request.setValue("global", forHTTPHeaderField: "x-opencode-project")
+                request.setValue(OpenCodeChannel.oneOffOpenCodeSessionId(), forHTTPHeaderField: OpenCodeChannel.sessionHeader)
+            }
         }
         logger.info("Fetching OpenAI models (API key auth, custom base: \(isCustomBase), appendV1: \(appendV1Suffix))")
         let models = try await performFetch(request, filterOpenAIOnly: !isCustomBase)
