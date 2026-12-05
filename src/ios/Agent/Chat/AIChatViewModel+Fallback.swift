@@ -75,7 +75,8 @@ extension AIChatViewModel {
                     kind: .autoRetry,
                     attempt: attempt, maxAttempts: retryDelays.count, delaySeconds: delay,
                     reason: lastError.map(Self.retryLogReason) ?? "",
-                    model: retryLogModelLabel(entryId: resolveCurrentEntry()?.id)
+                    model: retryLogModelLabel(entryId: resolveCurrentEntry()?.id),
+                    userAgent: retryLogUserAgent(entryId: resolveCurrentEntry()?.id)
                 ), key: retryLogKey)
                 do {
                     for remaining in stride(from: delay, through: 1, by: -1) {
@@ -812,6 +813,10 @@ struct RetryLogEvent: Identifiable, Equatable {
     var reason: String
     var model: String
     var switchedTo: String? = nil
+    /// [T-retry-log-ua] The User-Agent the failing attempt actually sent,
+    /// so a relay client-gate rejection can be traced to the entry/UA that
+    /// produced it instead of guessed at.
+    var userAgent: String? = nil
     var outcome: Outcome = .pending
 }
 
@@ -837,7 +842,7 @@ final class RetryLogStore: ObservableObject {
 
     func record(_ event: RetryLogEvent, key: String) {
         events[key, default: []].append(event)
-        logger.info("[RetryLog] key=\(key.prefix(8)) +\(String(describing: event.kind)) attempt=\(event.attempt.map(String.init) ?? "-")/\(event.maxAttempts.map(String.init) ?? "-") model=\(event.model) total=\(self.events[key]?.count ?? 0)")
+        logger.info("[RetryLog] key=\(key.prefix(8)) +\(String(describing: event.kind)) attempt=\(event.attempt.map(String.init) ?? "-")/\(event.maxAttempts.map(String.init) ?? "-") model=\(event.model) ua=\(event.userAgent ?? "-") total=\(self.events[key]?.count ?? 0)")
     }
 
     /// Settle the run's still-pending events - all of them, or only `kind`.
@@ -874,6 +879,20 @@ extension AIChatViewModel {
         }
         let inst = ProviderConfigStore.shared.instance(for: entry.providerInstanceId)?.label ?? entry.model.provider
         return "\(entry.model.displayName) (\(inst))"
+    }
+
+    /// [T-retry-log-ua] The User-Agent an attempt on this entry sends:
+    /// the instance's custom UA when one applies, the Codex identity on
+    /// the official Codex OAuth path, otherwise the Minis default.
+    func retryLogUserAgent(entryId: String?) -> String? {
+        guard let eid = entryId, let entry = ProviderConfigStore.shared.entry(for: eid),
+              let inst = ProviderConfigStore.shared.instance(for: entry.providerInstanceId) else { return nil }
+        if inst.supportsCustomUserAgent, let ua = inst.effectiveCustomUserAgent { return ua }
+        if inst.credentialType == .oauth, inst.effectiveCustomBaseURL == nil,
+           (inst.providerType == .openAI || inst.providerType == .openAIResponses) {
+            return "codex_cli_rs/\(OpenAIProvider.codexClientVersion) (iOS; arm64)"
+        }
+        return MinisUserAgent.default
     }
 
     nonisolated static func retryLogReason(_ error: Error) -> String {
