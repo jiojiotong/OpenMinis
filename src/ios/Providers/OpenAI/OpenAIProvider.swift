@@ -658,6 +658,9 @@ final class OpenAIProvider: LLMProvider {
         }
 
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+        // [T-relay-freeblock] A relay client-gate rejection disguised as a
+        // normal completion must not be accepted as content.
+        if let fb = Self.freeblockError(inEvent: json) { throw fb }
 
         if usesChatCompletionsAPI {
             return parseChatCompletionsResult(json)
@@ -752,6 +755,9 @@ final class OpenAIProvider: LLMProvider {
                         guard let eventData = payload.data(using: .utf8),
                               let event = try? JSONSerialization.jsonObject(with: eventData) as? [String: Any] else { continue }
 
+                        // [T-relay-freeblock] Surface a disguised client-gate
+                        // rejection as an error instead of streaming it as text.
+                        if let fb = Self.freeblockError(inEvent: event) { throw fb }
                         if self.usesChatCompletionsAPI {
                             if let choices = event["choices"] as? [[String: Any]],
                                let delta = choices.first?["delta"] as? [String: Any],
@@ -1109,6 +1115,14 @@ final class OpenAIProvider: LLMProvider {
             let task = Task {
                 do {
                     for try await line in byteStream.lines {
+                        // [T-relay-freeblock] A disguised client-gate rejection
+                        // (HTTP 200 fake completion) must fail the stream so
+                        // retry/group-fallback handles it, instead of being
+                        // parsed downstream as assistant content.
+                        if let fb = Self.freeblockError(inSSELine: line) {
+                            continuation.finish(throwing: fb)
+                            return
+                        }
                         continuation.yield(line)
                     }
                     continuation.finish()
@@ -2305,6 +2319,52 @@ final class OpenAIProvider: LLMProvider {
     }
 
     // MARK: - Error Handling
+
+    /// [T-relay-freeblock] Some relays gate on client identity and answer
+    /// unrecognized clients with an HTTP 200 fake completion — id
+    /// `chatcmpl-freeblock000` / `resp_freeblock000`, model `notice`, the
+    /// rejection text as the assistant message — instead of an HTTP error.
+    /// Accepting it as content poisons the conversation history and hides
+    /// the rejection from retry/fallback machinery. Detect it from the
+    /// response id/model fields (never from message text, which a real
+    /// reply could legitimately contain) and surface it as a fallbackable
+    /// provider error carrying the relay's own wording.
+    static func freeblockError(inEvent event: [String: Any]) -> LLMError? {
+        let id = event["id"] as? String ?? ""
+        let model = event["model"] as? String ?? ""
+        guard id.contains("freeblock") || model == "notice" else { return nil }
+        var text = ""
+        if let choices = event["choices"] as? [[String: Any]] {
+            if let msg = choices.first?["message"] as? [String: Any],
+               let c = msg["content"] as? String { text = c }
+            if text.isEmpty, let delta = choices.first?["delta"] as? [String: Any],
+               let c = delta["content"] as? String { text = c }
+        }
+        if text.isEmpty, let output = event["output"] as? [[String: Any]] {
+            for item in output {
+                if let content = item["content"] as? [[String: Any]] {
+                    for part in content {
+                        if let t = part["text"] as? String, !t.isEmpty { text = t; break }
+                    }
+                }
+                if !text.isEmpty { break }
+            }
+        }
+        let detail = text.isEmpty ? "" : ": \(String(text.prefix(200)))"
+        return .providerError(message: "Relay rejected this client identity (freeblock)\(detail)")
+    }
+
+    /// [T-relay-freeblock] SSE-line form of `freeblockError(inEvent:)` for
+    /// the raw line pump: fast substring pre-check, then the same
+    /// id/model field verification on the parsed payload.
+    static func freeblockError(inSSELine line: String) -> LLMError? {
+        guard line.hasPrefix("data:"), line.contains("freeblock") else { return nil }
+        let after = line.dropFirst(5)
+        let payload = after.first == " " ? String(after.dropFirst()) : String(after)
+        guard let data = payload.data(using: .utf8),
+              let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return freeblockError(inEvent: event)
+    }
 
     func mapError(_ error: Error) -> LLMError {
         if error is CancellationError { return .cancelled }
