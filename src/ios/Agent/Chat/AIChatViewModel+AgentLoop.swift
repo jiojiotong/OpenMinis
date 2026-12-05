@@ -1130,6 +1130,7 @@ extension AIChatViewModel {
                                 reason: fallbackReasons.map(\.reason).joined(separator: "; "),
                                 model: "\(first.model) (\(first.instance))",
                                 switchedTo: "\(newEntry.model.displayName) (\(instanceLabel))",
+                                userAgent: retryLogUserAgent(entryId: newEntry.id),
                                 outcome: .succeeded
                             ), key: retryLogKey)
                         }
@@ -1244,7 +1245,8 @@ extension AIChatViewModel {
                     RetryLogStore.shared.record(RetryLogEvent(
                         kind: .emptyResponse,
                         reason: AppLocalized("Empty response"),
-                        model: retryLogModelLabel(entryId: activeEntryId)
+                        model: retryLogModelLabel(entryId: activeEntryId),
+                        userAgent: retryLogUserAgent(entryId: activeEntryId)
                     ), key: retryLogKey)
                     logger.error("🔁STREAM empty after \(tailIsToolResult ? "tool result" : "agent callback") — injecting <system-reminder> and retrying one round")
                     // [T-msgidx-oob] Re-resync before subscripting: the stream
@@ -1358,7 +1360,8 @@ extension AIChatViewModel {
                 RetryLogStore.shared.record(RetryLogEvent(
                     kind: .streamInterrupted,
                     reason: Self.retryLogReason(streamError),
-                    model: retryLogModelLabel(entryId: activeEntryId)
+                    model: retryLogModelLabel(entryId: activeEntryId),
+                    userAgent: retryLogUserAgent(entryId: activeEntryId)
                 ), key: retryLogKey)
                 // If group uses "always" fallback strategy, skip auto-retry and go straight
                 // to group fallback for mid-stream errors too.
@@ -1454,7 +1457,8 @@ extension AIChatViewModel {
                         RetryLogStore.shared.record(RetryLogEvent(
                             kind: .streamInterrupted,
                             reason: Self.retryLogReason(retryError),
-                            model: retryLogModelLabel(entryId: activeEntryId)
+                            model: retryLogModelLabel(entryId: activeEntryId),
+                            userAgent: retryLogUserAgent(entryId: activeEntryId)
                         ), key: retryLogKey)
                         // Re-resync after MainActor.run before the messages[msgIdx]
                         // read below — see outer catch for rationale.
