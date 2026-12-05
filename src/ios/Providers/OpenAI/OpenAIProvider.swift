@@ -1014,6 +1014,19 @@ final class OpenAIProvider: LLMProvider {
         for (key, value) in perRequestHeaders?(body) ?? [:] {
             request.setValue(value, forHTTPHeaderField: key)
         }
+        // [T-codex-identity-headers] A relay instance carrying the Codex
+        // identity (custom UA + Originator, set in applyCustomUserAgent)
+        // gets the rest of the Codex Responses header set the OAuth branch
+        // above sends: the beta opt-in and the conversation-identity pair
+        // keyed on prompt_cache_key. Chat Completions requests keep just
+        // UA + Originator + Version from extraHeaders.
+        if isResponsesAPI && extraHeaders["Originator"] == "codex_cli_rs" {
+            request.setValue("responses=experimental", forHTTPHeaderField: "Openai-Beta")
+            if let cacheKey = body["prompt_cache_key"] as? String, !cacheKey.isEmpty {
+                request.setValue(cacheKey, forHTTPHeaderField: "Session_id")
+                request.setValue(cacheKey, forHTTPHeaderField: "Conversation_id")
+            }
+        }
         // [T-ios-openai-body-oom] Must run BEFORE serializing: an out-of-memory
         // inside JSONSerialization aborts the process and cannot be caught. This
         // is the agent loop's request path, where the body grows with every turn.
@@ -1305,6 +1318,11 @@ final class OpenAIProvider: LLMProvider {
         // travels as `input`, so pass it under that key — the hook checks both.
         for (key, value) in perRequestHeaders?(["input": messages]) ?? [:] {
             request.setValue(value, forHTTPHeaderField: key)
+        }
+        // [T-codex-identity-headers] Same Codex Responses beta opt-in as
+        // streamRaw, for the offload/non-agent callers this builder serves.
+        if extraHeaders["Originator"] == "codex_cli_rs" {
+            request.setValue("responses=experimental", forHTTPHeaderField: "Openai-Beta")
         }
 
         var body: [String: Any] = [
