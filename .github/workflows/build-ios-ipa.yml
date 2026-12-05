@@ -39,7 +39,16 @@ jobs:
 
       - name: Install build tools
         run: |
-          brew install ninja llvm libarchive pkg-config meson
+          brew install ninja llvm lld libarchive pkg-config meson
+          # iSH's VDSO build calls clang -fuse-ld=lld; Homebrew's llvm
+          # formula does not bundle lld, so make ld.lld discoverable
+          # both on PATH and next to the LLVM clang binary.
+          echo "/opt/homebrew/opt/lld/bin" >> "$GITHUB_PATH"
+          if [ -x /opt/homebrew/opt/lld/bin/ld.lld ] && [ ! -e /opt/homebrew/opt/llvm/bin/ld.lld ]; then
+            ln -sf /opt/homebrew/opt/lld/bin/ld.lld /opt/homebrew/opt/llvm/bin/ld.lld
+          fi
+          /opt/homebrew/opt/llvm/bin/clang -fuse-ld=lld -target aarch64-linux-gnu -nostdlib -shared -x c /dev/null -o /tmp/lld-check.so
+          echo "lld link check OK"
           python3 --version
           meson --version
           ninja --version
@@ -48,6 +57,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: "1.25.x"
+          cache: false
 
       - name: Install Metal Toolchain (best effort)
         run: |
@@ -58,44 +68,111 @@ jobs:
         id: ishsha
         run: echo "sha=$(git rev-parse HEAD:deps/ish)" >> "$GITHUB_OUTPUT"
 
-      - name: Cache native dependencies
-        id: deps-cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            deps/lame-build
-            deps/frameworks
-            deps/libs
-            deps/include
-            deps/resources
-            deps/.cache
-            deps/build
-          key: ios-deps-${{ hashFiles('deps/build_lame.sh', 'deps/build_ffmpeg.sh', 'deps/build_ish.sh', 'deps/build_aot.sh', 'deps/prepare_alpine_rootfs.sh', 'deps/build_rclone_ios.sh', 'deps/rclone-mobile/go.mod', '.gitmodules') }}-${{ steps.ishsha.outputs.sha }}
-
       - name: Prepare build-time customization
         run: |
           cp src/ios/Configs/ProviderCustomization.xcconfig.example \
              src/ios/Configs/ProviderCustomization.xcconfig
 
+      # Native dependencies are cached per dependency: each one is saved
+      # right after it builds, so a later failure does not throw away
+      # the dependencies that already succeeded.
+      - name: Restore LAME cache
+        id: lame-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: deps/lame-build
+          key: lame-${{ hashFiles('deps/build_lame.sh') }}
+
       - name: Build LAME
-        if: steps.deps-cache.outputs.cache-hit != 'true'
+        if: steps.lame-cache.outputs.cache-hit != 'true'
         run: ./deps/build_lame.sh
 
+      - name: Save LAME cache
+        if: steps.lame-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: deps/lame-build
+          key: lame-${{ hashFiles('deps/build_lame.sh') }}
+
+      - name: Restore FFmpeg cache
+        id: ffmpeg-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: deps/frameworks
+          key: ffmpeg-${{ hashFiles('deps/build_ffmpeg.sh', 'deps/build_lame.sh') }}
+
       - name: Build FFmpeg
-        if: steps.deps-cache.outputs.cache-hit != 'true'
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
         run: ./deps/build_ffmpeg.sh
 
+      - name: Save FFmpeg cache
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: deps/frameworks
+          key: ffmpeg-${{ hashFiles('deps/build_ffmpeg.sh', 'deps/build_lame.sh') }}
+
+      - name: Restore iSH cache
+        id: ish-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            deps/libs
+            deps/include
+            deps/resources/libvdso.so.elf
+            deps/resources/RootfsPatch.bundle
+          key: ish-${{ steps.ishsha.outputs.sha }}-${{ hashFiles('deps/build_ish.sh', 'deps/build_aot.sh') }}
+
       - name: Build iSH
-        if: steps.deps-cache.outputs.cache-hit != 'true'
+        if: steps.ish-cache.outputs.cache-hit != 'true'
         run: ./deps/build_ish.sh
 
+      - name: Save iSH cache
+        if: steps.ish-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            deps/libs
+            deps/include
+            deps/resources/libvdso.so.elf
+            deps/resources/RootfsPatch.bundle
+          key: ish-${{ steps.ishsha.outputs.sha }}-${{ hashFiles('deps/build_ish.sh', 'deps/build_aot.sh') }}
+
+      - name: Restore Alpine rootfs cache
+        id: rootfs-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: deps/resources/alpine-rootfs.zip
+          key: rootfs-${{ steps.ishsha.outputs.sha }}-${{ hashFiles('deps/prepare_alpine_rootfs.sh') }}
+
       - name: Prepare Alpine rootfs
-        if: steps.deps-cache.outputs.cache-hit != 'true'
+        if: steps.rootfs-cache.outputs.cache-hit != 'true'
         run: ./deps/prepare_alpine_rootfs.sh
 
+      - name: Save Alpine rootfs cache
+        if: steps.rootfs-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: deps/resources/alpine-rootfs.zip
+          key: rootfs-${{ steps.ishsha.outputs.sha }}-${{ hashFiles('deps/prepare_alpine_rootfs.sh') }}
+
+      - name: Restore rclone cache
+        id: rclone-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: deps/frameworks/Rclone.xcframework
+          key: rclone-${{ hashFiles('deps/build_rclone_ios.sh', 'deps/rclone-mobile/go.mod', 'deps/rclone-mobile/go.sum') }}
+
       - name: Build rclone (iOS)
-        if: steps.deps-cache.outputs.cache-hit != 'true'
+        if: steps.rclone-cache.outputs.cache-hit != 'true'
         run: ./deps/build_rclone_ios.sh
+
+      - name: Save rclone cache
+        if: steps.rclone-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: deps/frameworks/Rclone.xcframework
+          key: rclone-${{ hashFiles('deps/build_rclone_ios.sh', 'deps/rclone-mobile/go.mod', 'deps/rclone-mobile/go.sum') }}
 
       - name: Verify native dependency outputs
         run: |
@@ -104,6 +181,8 @@ jobs:
           test -d deps/frameworks/FFmpeg.xcframework
           test -d deps/frameworks/Rclone.xcframework
           test -f deps/libs/libish.a
+          test -f deps/resources/libvdso.so.elf
+          test -d deps/resources/RootfsPatch.bundle
           test -f deps/resources/alpine-rootfs.zip
           ls -lh deps/libs/ deps/resources/
           df -h /
