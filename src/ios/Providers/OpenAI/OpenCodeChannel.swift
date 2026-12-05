@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// [T-opencode-dedicated-channel] A thread-safe cell holding the session id the
@@ -144,17 +145,97 @@ enum OpenCodeChannel {
     ///
     /// A previously-installed hook is preserved and merged, so this composes
     /// with Copilot's per-request headers rather than replacing them.
+
+    /// [T-opencode-identity] True when the provider's outbound User-Agent
+    /// identifies as the OpenCode client (`opencode/<version>`).
+    static func isOpenCodeUserAgent(_ ua: String?) -> Bool {
+        ua?.lowercased().hasPrefix("opencode/") ?? false
+    }
+
+    /// [T-opencode-identity] Build an OpenCode-format identifier:
+    /// `<prefix>_` + 12 hex chars + 14 base62 chars, derived
+    /// deterministically from `material` (SHA-256). The real client mints
+    /// `ses_…` per conversation and `msg_…` per user message; gates that
+    /// fingerprint OpenCode validate this shape, and a raw UUID fails it.
+    /// Deterministic derivation keeps the session id stable across turns
+    /// and provider rebuilds without storing anything.
+    static func opencodeId(prefix: String, material: String) -> String {
+        let digest = SHA256.hash(data: Data(material.utf8))
+        let bytes = [UInt8](digest)
+        let hex12 = bytes[0..<6].map { String(format: "%02x", $0) }.joined()
+        // 14 base62 chars from the next 10 bytes, big-endian division.
+        var remainder = Array(bytes[6..<16])
+        var chars: [Character] = []
+        let alphabet = Array("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
+        for _ in 0..<14 {
+            var carry = 0
+            for i in remainder.indices {
+                let cur = carry * 256 + Int(remainder[i])
+                remainder[i] = UInt8(cur / 62)
+                carry = cur % 62
+            }
+            chars.append(alphabet[carry])
+        }
+        return "\(prefix)_\(hex12)\(String(chars))"
+    }
+
+    /// [T-opencode-identity] A fresh format-valid session id for a request
+    /// that belongs to no conversation (e.g. a model-list fetch).
+    static func oneOffOpenCodeSessionId() -> String {
+        opencodeId(prefix: "ses", material: UUID().uuidString)
+    }
+
+    /// [T-opencode-identity] The last user message's text in a request
+    /// body (`messages` for Chat, `input` for Responses), used to derive
+    /// the per-turn `msg_…` request id the way the real client scopes it
+    /// to the current user message. Falls back to a canonical JSON form
+    /// of the whole body so the id is still stable for identical retries.
+    static func lastUserText(in body: [String: Any]) -> String {
+        let items = (body["messages"] as? [[String: Any]]) ?? (body["input"] as? [[String: Any]]) ?? []
+        for item in items.reversed() where (item["role"] as? String) == "user" {
+            if let text = item["content"] as? String { return text }
+            if let parts = item["content"] as? [[String: Any]] {
+                let joined = parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
+                if !joined.isEmpty { return joined }
+            }
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]),
+           let json = String(data: data, encoding: .utf8) {
+            return json
+        }
+        return ""
+    }
+
     @discardableResult
     static func attach(to provider: OpenAIProvider,
                        resolveSessionId: @escaping @Sendable () -> String?) -> OpenAIProvider {
         let existing = provider.perRequestHeaders
+        // [T-opencode-identity] When the user configured an OpenCode
+        // User-Agent, send the client's full identity set: a format-valid
+        // `ses_…` session id (stable per conversation), a per-turn
+        // `msg_…` request id, and the client/project markers. Gates that
+        // fingerprint OpenCode check the session id's shape, which the
+        // raw conversation UUID does not satisfy. Without the OpenCode
+        // UA (a genuine OpenCode Go instance), behaviour is unchanged:
+        // the conversation's own id goes out as-is.
+        let mimicry = isOpenCodeUserAgent(provider.extraHeaders["User-Agent"])
         provider.perRequestHeaders = { body in
             var headers = existing?(body) ?? [:]
             // An explicit value already set for this key wins — nothing sets it
             // today, but a future explicit override should not be clobbered by
             // an inference.
-            if headers[sessionHeader] == nil,
-               let sid = normalizedSessionId(resolveSessionId()) {
+            if mimicry {
+                let material = normalizedSessionId(resolveSessionId()) ?? lastUserText(in: body)
+                if headers[sessionHeader] == nil {
+                    headers[sessionHeader] = opencodeId(prefix: "ses", material: material)
+                }
+                if headers["x-opencode-request"] == nil {
+                    headers["x-opencode-request"] = opencodeId(prefix: "msg", material: material + "|" + lastUserText(in: body))
+                }
+                if headers["x-opencode-client"] == nil { headers["x-opencode-client"] = "cli" }
+                if headers["x-opencode-project"] == nil { headers["x-opencode-project"] = "global" }
+            } else if headers[sessionHeader] == nil,
+                      let sid = normalizedSessionId(resolveSessionId()) {
                 headers[sessionHeader] = sid
             }
             return headers
