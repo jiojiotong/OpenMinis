@@ -176,6 +176,23 @@ enum LLMProviderFactory {
         // custom-base proxy/relay instances, per supportsCustomUserAgent).
         if instance.supportsCustomUserAgent, let ua = instance.effectiveCustomUserAgent {
             provider.extraHeaders["User-Agent"] = ua
+            // [T-codex-identity-headers] Some relays gate on the full Codex
+            // client identity, not the UA alone: a bare `codex_cli_rs/...`
+            // UA passes some nodes/requests and is rejected on others.
+            // Mirror the header set Minis' own Codex OAuth path sends
+            // (OpenAIProvider streamRaw/buildResponsesAPIRequest) so a
+            // Codex UA always travels with its Originator + Version pair.
+            if ua.lowercased().contains("codex_cli_rs") {
+                provider.extraHeaders["Originator"] = "codex_cli_rs"
+                var version = OpenAIProvider.codexClientVersion
+                if let range = ua.range(of: "codex_cli_rs/") {
+                    let rest = ua[range.upperBound...]
+                    if let first = rest.split(separator: " ").first, !first.isEmpty {
+                        version = String(first)
+                    }
+                }
+                provider.extraHeaders["Version"] = version
+            }
             return provider
         }
         // Otherwise inject the app default UA so outbound requests carry the
@@ -295,10 +312,16 @@ enum LLMProviderFactory {
         }
         let customBase = instance.effectiveCustomBaseURL
         let provider = OpenAIProvider(apiKey: key, model: model, customBaseURL: customBase ?? "https://openrouter.ai/api", appendV1Suffix: customBase == nil)
-        provider.extraHeaders = [
-            "HTTP-Referer": "https://github.com/OpenMinis/OpenMinis",
-            "X-Title": "Minis App",
-        ]
+        // [T-codex-identity-headers] Attribution headers name this app, which
+        // defeats a user-set custom UA on a relay instance typed as
+        // OpenRouter. Only send them when no custom UA is in play (the
+        // official OpenRouter endpoint, where attribution is the point).
+        if !(instance.supportsCustomUserAgent && instance.effectiveCustomUserAgent != nil) {
+            provider.extraHeaders = [
+                "HTTP-Referer": "https://github.com/OpenMinis/OpenMinis",
+                "X-Title": "Minis App",
+            ]
+        }
         provider.useOpenRouterCompat = true
         return applyCustomUserAgent(provider, instance: instance)
     }
