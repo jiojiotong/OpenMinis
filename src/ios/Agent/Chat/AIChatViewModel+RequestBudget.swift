@@ -419,18 +419,36 @@ extension AIChatViewModel {
     /// FileProvider extension. Keep ONLY user-facing subdirs (shared, skills,
     /// memory) here — anything else leaks into "On My iPhone → Minis".
     nonisolated static var minisAppGroupRoot: URL {
-        FileManager.default.containerURL(
+        if let container = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: SharedContainerStore.appGroupID
-        )!.appendingPathComponent("MinisFileProvider", isDirectory: true)
+        ) {
+            return container.appendingPathComponent("MinisFileProvider", isDirectory: true)
+        }
+        // Sideloaded builds may not have the App Group provisioned
+        // (containerURL returns nil). Fall back to the app's own Library
+        // directory instead of crashing on a force-unwrap; the FileProvider
+        // extension then sees its own empty folder, but the app keeps working.
+        let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+        let url = library.appendingPathComponent("MinisFileProvider", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
     }
 
     /// App Group subdirectory for private metadata that must NOT be exposed
     /// to iOS Files (mounted-folders.json, FileProvider extension logs, etc).
     /// Sibling of `minisAppGroupRoot` inside the same App Group container.
     nonisolated static var minisConfigRoot: URL {
-        let url = FileManager.default.containerURL(
+        let base: URL
+        if let container = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: SharedContainerStore.appGroupID
-        )!.appendingPathComponent("MinisConfig", isDirectory: true)
+        ) {
+            base = container
+        } else {
+            // No App Group container (sideloaded build): keep config in the
+            // app's own Library directory instead of crashing.
+            base = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+        }
+        let url = base.appendingPathComponent("MinisConfig", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }
